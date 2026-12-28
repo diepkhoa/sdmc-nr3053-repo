@@ -49,4 +49,4 @@ Firmware **ImmortalWrt** (nhánh ổn định `25.12.x`) dành cho router **SDMC
 
 ---
 
-*Kiểm tra cập nhật tự động gần nhất: 2026-12-21 15:41:37 (UTC+7) — ImmortalWrt 25.12.2*
+*Kiểm tra cập nhật tự động gần nhất: 2026-12-28 16:36:56 (UTC+7) — ImmortalWrt 25.12.2*
