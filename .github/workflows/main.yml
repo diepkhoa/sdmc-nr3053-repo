@@ -141,6 +141,7 @@ jobs:
       - name: 1. Tai nguyen lieu (DTS, Config)
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: 2. Giai phong dung luong va Cai dat cong cu
@@ -236,8 +237,43 @@ jobs:
           EOF
           chmod +x immortalwrt/files/etc/uci-defaults/zz-custom-repos
 
+          # BAT SAN CAC DICH VU TOI UU PHAN CUNG (MT7981 dual-core) MOT LAN DUY NHAT
+          # (su dung co danh dau system.@imm_init[0] de khong ghi de lua chon cua nguoi dung khi sysupgrade)
+          cat << 'HW_EOF' > immortalwrt/files/etc/uci-defaults/zz-hw-defaults
+          #!/bin/sh
+          uci -q get system.@imm_init[0] >/dev/null || uci -q add system imm_init >/dev/null
+
+          if ! uci -q get system.@imm_init[0].nr3053_hw_defaults >/dev/null; then
+            # irqbalance mac dinh enabled='0' trong ImmortalWrt; bat len de can bang ngat giua 2 nhan CPU
+            if uci -q get irqbalance.irqbalance >/dev/null; then
+              uci set irqbalance.irqbalance.enabled='1'
+              uci commit irqbalance
+              /etc/init.d/irqbalance enable 2>/dev/null || true
+            fi
+
+            # 99-default-settings cua ImmortalWrt chua bat packet_steering cho mediatek/filogic
+            uci -q get network.globals >/dev/null || uci set network.globals='globals'
+            uci set network.globals.packet_steering='1'
+            uci commit network
+
+            # Tat san bridger do loi memory leak tren ImmortalWrt 25.12.x (van giu goi de nguoi dung tu bat neu can)
+            if [ -x /etc/init.d/bridger ]; then
+              /etc/init.d/bridger disable 2>/dev/null || true
+              /etc/init.d/bridger stop 2>/dev/null || true
+            fi
+
+            uci set system.@imm_init[0].nr3053_hw_defaults='1'
+            uci commit system
+          fi
+
+          exit 0
+          HW_EOF
+          chmod +x immortalwrt/files/etc/uci-defaults/zz-hw-defaults
+
           echo "=== Kiem tra noi dung zz-custom-repos ==="
           cat immortalwrt/files/etc/uci-defaults/zz-custom-repos
+          echo "=== Kiem tra noi dung zz-hw-defaults ==="
+          cat immortalwrt/files/etc/uci-defaults/zz-hw-defaults
 
           # Lay dong phien ban kernel 6.12 tu ma nguon ImmortalWrt
           KPATCH=$(grep '^LINUX_VERSION-6\.12' immortalwrt/target/linux/generic/kernel-6.12 | awk -F'=' '{print $2}' | tr -d '[:space:]')
@@ -273,22 +309,88 @@ jobs:
           make download -j8
           make -j$(nproc)
 
+      - name: 6.5. Tao Release Notes dong tu Git history (chi nhanh main)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          BUILD_TIME=$(TZ='Asia/Ho_Chi_Minh' date '+%Y-%m-%d %H:%M:%S (UTC+7)')
+          SHORT_SHA="${GITHUB_SHA::7}"
+
+          # Doc SUPPORTED_DEVICES truc tiep tu filogic.mk
+          SUPPORTED_DEVS=$(grep -A 10 '^define Device/sdmc_nr3053' immortalwrt/target/linux/mediatek/image/filogic.mk \
+            | awk -F':=' '/SUPPORTED_DEVICES/ {gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2}' \
+            | head -n 1 || true)
+          [ -n "${SUPPORTED_DEVS}" ] || SUPPORTED_DEVS="viettel,nr3053 sdmc,nr3053"
+
+          # Xac dinh tag moc de sinh changelog dong (loai bo commit keepalive cron)
+          PREV_TAG=""
+          if git rev-parse -q --verify "refs/tags/${IM_TAG}" >/dev/null 2>&1 \
+            && git merge-base --is-ancestor "${IM_TAG}" HEAD; then
+            PREV_TAG="${IM_TAG}"
+          else
+            PREV_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -vxF "${IM_TAG}" | head -n 1 || true)
+          fi
+
+          if [ -n "${PREV_TAG}" ]; then
+            CHANGELOG=$(git log --no-merges \
+              --grep='^chore: weekly update check' --invert-grep \
+              --pretty='- %s (`%h`)' \
+              "${PREV_TAG}..HEAD" || true)
+            CHANGELOG_HEADER="### Thay đổi so với \`${PREV_TAG}\`"
+          else
+            CHANGELOG=$(git log -n 15 --no-merges \
+              --grep='^chore: weekly update check' --invert-grep \
+              --pretty='- %s (`%h`)' \
+              HEAD || true)
+            CHANGELOG_HEADER="### Thay đổi gần đây"
+          fi
+
+          if [ -z "${CHANGELOG}" ]; then
+            CHANGELOG="- Đồng bộ bản phát hành ImmortalWrt \`${IM_VERSION}\` (không có thay đổi cấu hình mới trong repo)."
+          fi
+
+          # Doc cac dich vu phan cung duoc cau hinh trong zz-hw-defaults (an toan voi set -euo pipefail)
+          HW_FILE="immortalwrt/files/etc/uci-defaults/zz-hw-defaults"
+          {
+            echo "## SDMC NR3053"
+            echo "- **ImmortalWrt:** \`${IM_VERSION}\` (\`${IM_TAG}\`)"
+            echo "- **Linux Kernel:** \`${KERNEL_VER}\`"
+            echo "- **Build:** \`#${GITHUB_RUN_NUMBER}\` (\`${SHORT_SHA}\`) — ${BUILD_TIME}"
+            echo "- **Kmod APK Repo:** \`${KMOD_PAGES_BASE_URL}/releases/${IM_VERSION}/targets/mediatek/filogic/packages/packages.adb\`"
+            echo "- **SUPPORTED_DEVICES:** \`${SUPPORTED_DEVS}\` (3 LAN + 1 WAN)"
+            echo ""
+            echo "${CHANGELOG_HEADER}"
+            printf '%s\n' "${CHANGELOG}"
+            if [ -f "${HW_FILE}" ]; then
+              echo ""
+              echo "### Cấu hình phần cứng mặc định (chạy 1 lần khi cài mới / lần đầu nâng cấp)"
+              if grep -q "irqbalance.irqbalance.enabled='1'" "${HW_FILE}"; then
+                echo "- **\`irqbalance\`:** bật sẵn mặc định (\`enabled='1'\`) để cân bằng ngắt giữa 2 nhân CPU."
+              fi
+              if grep -q "network.globals.packet_steering='1'" "${HW_FILE}"; then
+                echo "- **\`packet_steering\`:** bật sẵn mặc định (\`'1'\`) cho \`mediatek/filogic\`."
+              fi
+              if grep -q "/etc/init.d/bridger disable" "${HW_FILE}"; then
+                echo "- **\`bridger\`:** **tắt sẵn mặc định** để tránh lỗi memory leak trên ImmortalWrt \`25.12.x\` (vẫn giữ gói; ai cần có thể tự bật bằng \`/etc/init.d/bridger enable && /etc/init.d/bridger start\`)."
+              fi
+            fi
+            echo ""
+            echo "### Lưu ý nâng cấp (Sysupgrade)"
+            echo "- Khi nâng cấp qua LuCI với **Keep settings**, các cờ tối ưu phần cứng mới chỉ chạy **1 lần** và không ghi đè tùy chỉnh về sau của bạn."
+            echo "- Nếu nâng cấp từ bản cũ từng bị dư \`lan4\` trong \`/etc/config/network\`, hãy vào **Network → Interfaces → Devices → \`br-lan\` → Configure** và bỏ chọn \`lan4\`."
+          } > /tmp/release-notes.md
+
+          echo "=== Generated Release Notes ==="
+          cat /tmp/release-notes.md
+          cat /tmp/release-notes.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: 7a. Dang Firmware len muc Releases (chi nhanh main)
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "v${{ env.IM_VERSION }}"
           name: "Firmware NR3053 ImmortalWrt ${{ env.IM_VERSION }} - diepkhoa (build #${{ github.run_number }})"
-          body: |
-            ## SDMC NR3053
-            - **ImmortalWrt:** `${{ env.IM_VERSION }}` (`${{ env.IM_TAG }}`)
-            - **Linux Kernel:** `${{ env.KERNEL_VER }}`
-            - **Kmod APK Repo:** `${{ env.KMOD_PAGES_BASE_URL }}/releases/${{ env.IM_VERSION }}/targets/mediatek/filogic/packages/packages.adb`
-            - **SUPPORTED_DEVICES:** `viettel,nr3053`, `sdmc,nr3053` (3 LAN + 1 WAN)
-
-            ### Lưu ý nâng cấp (Sysupgrade)
-            - Khi nâng cấp qua LuCI từ các bản cũ, khuyến nghị giữ tương thích `SUPPORTED_DEVICES` (`viettel,nr3053` / `sdmc,nr3053`).
-            - Nếu chọn **Keep settings** từ bản cũ từng bị dư `lan4` trong `/etc/config/network`, hãy vào **Network → Interfaces → Devices → `br-lan` → Configure** và bỏ chọn `lan4`.
+          body_path: /tmp/release-notes.md
           files: |
             immortalwrt/bin/targets/mediatek/filogic/*sysupgrade.bin
             immortalwrt/bin/targets/mediatek/filogic/*factory.bin

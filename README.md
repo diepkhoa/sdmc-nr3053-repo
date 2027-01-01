@@ -7,13 +7,37 @@ Firmware **ImmortalWrt** (nhánh ổn định `25.12.x`) dành cho router **SDMC
 
 ---
 
+## Lưu ý quan trọng & dự án liên quan
+
+> [!WARNING]
+> **Rò rỉ bộ nhớ (memory leak) trên dịch vụ `bridger` (ImmortalWrt `25.12.x`)**
+> Gói userspace **`bridger`** có thể bị **memory leak** khi chạy lâu ngày (đặc biệt trên router cấu hình nhiều VLAN/bridge), khiến RAM tăng dần và có nguy cơ cạn RAM (OOM).
+> - **Ở bản build mới nhất:** `bridger` đã được **tắt sẵn mặc định** (vẫn giữ nguyên gói cài đặt). Nếu bạn thật sự cần dùng lại `bridger` (không khuyến nghị khi dùng VLAN chuyên biệt):
+>   ```sh
+>   /etc/init.d/bridger enable
+>   /etc/init.d/bridger start
+>   ```
+> - **Nếu bạn đang dùng bản build cũ** (chưa nâng cấp): nên tắt và vô hiệu hóa tự khởi động `bridger`:
+>   ```sh
+>   /etc/init.d/bridger stop
+>   /etc/init.d/bridger disable
+>   ```
+>   *(Khuyến nghị kiểm tra rule `tc` tồn dư trên `eth0 ingress` bằng `tc filter show dev eth0 ingress` hoặc **khởi động lại router** sau khi tắt để dọn sạch các rule offload cũ do `bridger` để lại. Nếu vẫn muốn giữ `bridger` trên bản cũ, có thể thêm cronjob `0 4 * * * /etc/init.d/bridger restart`.)*
+
+> [!TIP]
+> **Dự án liên quan — [diepkhoa/openwrt-cf-edge](https://github.com/diepkhoa/openwrt-cf-edge)**
+> Go binary gọn nhẹ dành cho OpenWrt edge router. Nếu bạn cần **cập nhật Cloudflare DNS cực nhanh và ổn định ngay lập tức khi đổi IP** (cơ chế event-driven) mà **không cần polling định kỳ** như các dịch vụ DDNS truyền thống khác, hãy ghé xem repo này nhé!
+
+---
+
 ## Điểm nổi bật
 
 - **Gọn nhẹ, không cá nhân hóa**: Giữ nguyên bản trải nghiệm ImmortalWrt thuần khiết, không cài sẵn phần mềm bên thứ ba hay giao diện thừa — bạn toàn quyền tự cài những gì mình cần.
 - **Cài gói thoải mái, không lo lỗi kernel**: Mỗi bản build đều đi kèm kho gói (`kmod` & packages) đồng bộ riêng theo đúng phiên bản firmware. Bạn có thể cài thêm mọi ứng dụng mở rộng (AdGuard Home, WireGuard, SQM, driver USB...) trực tiếp trên giao diện web LuCI hoặc qua lệnh `apk` mà không gặp lỗi xung đột.
-- **Phần cứng hoạt động chuẩn xác**:
+- **Phần cứng & tối ưu mạng hoạt động chuẩn xác**:
   - Nhận đúng **1 cổng WAN + 3 cổng LAN** vật lý trên giao diện quản lý.
   - Wi-Fi 6 băng tần kép (2.4GHz & 5GHz) ổn định, giữ nguyên địa chỉ MAC và thông số gốc của thiết bị.
+  - Tối ưu sẵn cho MT7981: bật `irqbalance`, `packet_steering`, hardware flow offloading, `WED`, `ubihealthd`, `urngd`, `BBR`; **tắt sẵn `bridger`** để tránh memory leak (vẫn giữ gói).
 - **Tự động cập nhật hàng tuần**: Hệ thống tự động kiểm tra và biên dịch khi ImmortalWrt phát hành bản vá mới trên nhánh `25.12.x`.
 
 ---
